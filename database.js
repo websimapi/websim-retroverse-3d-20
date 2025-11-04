@@ -1,6 +1,80 @@
 import { PLAYER_DATA_SLOT, WORLD_DATA_SLOT } from './shared.js';
 const COLLECTION_NAME = 'retroverse_state_v1';
 
+export async function getAllGameStateRecords(room) {
+    return new Promise(resolve => {
+        const getAndResolve = () => {
+            const records = room.collection(COLLECTION_NAME).getList();
+            if (records && records.length > 0) {
+                // Sort by creation time to ensure consistent order (oldest first)
+                const sortedRecords = [...records].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+                resolve(sortedRecords);
+                return true;
+            }
+            return false;
+        };
+
+        if (getAndResolve()) return;
+
+        // If not available immediately, subscribe and wait
+        let resolved = false;
+        const unsubscribe = room.collection(COLLECTION_NAME).subscribe((records) => {
+            if (resolved) return;
+            if (records && records.length > 0) {
+                resolved = true;
+                unsubscribe();
+                const sortedRecords = [...records].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+                resolve(sortedRecords);
+            }
+        });
+
+        // Timeout fallback
+        setTimeout(() => {
+            if (!resolved) {
+                unsubscribe();
+                const finalRecords = room.collection(COLLECTION_NAME).getList();
+                if (finalRecords && finalRecords.length > 0) {
+                    const sortedRecords = [...finalRecords].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+                    resolve(sortedRecords);
+                } else {
+                    resolve([]); // Resolve with empty if still nothing
+                }
+            }
+        }, 3000);
+    });
+}
+
+export async function initializeAndGetGameStates(room) {
+    console.log("Host is initializing database with sharding support...");
+
+    let records = await getAllGameStateRecords(room);
+
+    if (records.length > 0) {
+        console.log(`Found ${records.length} existing game state records.`);
+        return records;
+    }
+
+    // --- Creation Phase ---
+    console.log("No game state found. Creating the first master record.");
+    const initialState = {};
+    for (let i = 0; i < 10; i++) {
+        initialState[`slot_${i}`] = {};
+    }
+
+    try {
+        await room.collection(COLLECTION_NAME).create(initialState);
+        console.log("First record created successfully.");
+        // Wait a bit for propagation and re-fetch
+        await new Promise(r => setTimeout(r, 500));
+        return await getAllGameStateRecords(room);
+    } catch (e) {
+        console.error("Failed to create the first game state. Another host might have just created it. Refetching.", e);
+        // If creation fails (e.g., race condition), another host likely succeeded.
+        await new Promise(r => setTimeout(r, 1000));
+        return await getAllGameStateRecords(room);
+    }
+}
+
 export async function getGameStateRecord(room) {
     return new Promise(resolve => {
         let resolved = false;
@@ -160,6 +234,17 @@ export async function updateWorldData(room, recordId, worldData) {
     await updateSlot(room, recordId, WORLD_DATA_SLOT, worldData);
 }
 
+
+export function subscribeToAllGameStates(room, callback) {
+    return room.collection(COLLECTION_NAME).subscribe(records => {
+        if (records && records.length > 0) {
+            const sortedRecords = [...records].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+            callback(sortedRecords);
+        } else {
+            callback([]);
+        }
+    });
+}
 
 export function subscribeToGameState(room, callback) {
     return room.collection(COLLECTION_NAME).subscribe(records => {
