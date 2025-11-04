@@ -17,6 +17,7 @@ const chatToggleBtn = document.getElementById('chat-toggle-btn');
 const chatBarEl = document.getElementById('chat-bar');
 const hostTabs = document.getElementById('host-tabs');
 const inspectorTabEl = document.getElementById('inspector-tab');
+const inspectorDetailsEl = document.getElementById('inspector-details');
 
 function toggleUI() {
     if (uiContainerEl.style.display === 'block') {
@@ -119,7 +120,7 @@ async function main() {
             // uiContainerEl.style.display = 'block'; // Show for host - now controlled by toggle
             hostViewEl.style.display = 'block';
             playerViewEl.style.display = 'none'; // Hide player view for host
-            initHost(room, dataDisplayEl, inspectorTabEl);
+            initHost(room, dataDisplayEl, inspectorTabEl, inspectorDetailsEl);
 
             // Tab switching logic
             hostTabs.addEventListener('click', (e) => {

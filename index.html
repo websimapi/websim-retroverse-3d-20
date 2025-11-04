@@ -26,13 +26,23 @@
             <div id="host-tab-content">
                 <div id="controls-tab" class="tab-pane active">
                     <div id="host-controls">
+                        <div id="record-selector-container">
+                            <label for="record-selector">Target Row:</label>
+                            <select id="record-selector"></select>
+                        </div>
                         <button id="freeze-btn">Freeze & Edit</button>
                         <button id="save-btn" disabled>Save Changes</button>
                     </div>
                     <textarea id="data-display" readonly>Loading game state...</textarea>
                 </div>
                 <div id="inspector-tab" class="tab-pane">
-                    <!-- Data size info will be injected here -->
+                    <div id="inspector-selector-container">
+                        <label for="inspector-record-selector">Inspect Row:</label>
+                        <select id="inspector-record-selector"></select>
+                    </div>
+                    <div id="inspector-details">
+                        <!-- Data size info will be injected here -->
+                    </div>
                 </div>
             </div>
         </div>

@@ -33,45 +33,38 @@ function calculateObjectSize(obj) {
     return new TextEncoder().encode(str).length;
 }
 
-function updateDataInspector(element, states) {
-    if (!states || states.length === 0) {
-        element.innerHTML = '<p>No data to inspect.</p>';
+function updateDataInspector(detailsElement, state) {
+    if (!state) {
+        detailsElement.innerHTML = '<p>Select a record to inspect.</p>';
         return;
     }
 
-    let totalCombinedSize = 0;
-    let tableHTML = '';
-
-    states.forEach((state, index) => {
-        const recordSize = calculateObjectSize(state);
-        totalCombinedSize += recordSize;
-
-        tableHTML += `
-            <h3>Record ${index + 1} (ID: ...${state.id.slice(-6)})</h3>
-            <p>Total Row Size: <strong>${formatBytes(recordSize)}</strong></p>
-            <table>
-                <thead>
-                    <tr><th>Column (Field)</th><th>Size</th></tr>
-                </thead>
-                <tbody>
-        `;
-        
-        const sizeData = [];
-        for (const key in state) {
-            if (Object.hasOwnProperty.call(state, key) && !['id', 'created_at', 'username'].includes(key)) {
-                const size = calculateObjectSize(state[key]);
-                sizeData.push({ key, size });
-            }
+    const recordSize = calculateObjectSize(state);
+    let tableHTML = `
+        <h3>Record Details (ID: ...${state.id.slice(-6)})</h3>
+        <p>Total Row Size: <strong>${formatBytes(recordSize)}</strong></p>
+        <table>
+            <thead>
+                <tr><th>Column (Field)</th><th>Size</th></tr>
+            </thead>
+            <tbody>
+    `;
+    
+    const sizeData = [];
+    for (const key in state) {
+        if (Object.hasOwnProperty.call(state, key) && !['id', 'created_at', 'username'].includes(key)) {
+            const size = calculateObjectSize(state[key]);
+            sizeData.push({ key, size });
         }
-        sizeData.sort((a, b) => b.size - a.size);
+    }
+    sizeData.sort((a, b) => b.size - a.size);
 
-        for (const item of sizeData) {
-            tableHTML += `<tr><td>${item.key}</td><td>${formatBytes(item.size)}</td></tr>`;
-        }
-        tableHTML += `</tbody></table><hr>`;
-    });
-
-    element.innerHTML = `<p><strong>Total Combined Size: ${formatBytes(totalCombinedSize)}</strong></p>${tableHTML}`;
+    for (const item of sizeData) {
+        tableHTML += `<tr><td>${item.key}</td><td>${formatBytes(item.size)}</td></tr>`;
+    }
+    tableHTML += `</tbody></table>`;
+    
+    detailsElement.innerHTML = tableHTML;
 }
 
 
@@ -153,12 +146,58 @@ export function handleHostMessage(event, room) {
     }
 }
 
-export async function initHost(room, dataDisplayEl, inspectorTabEl) {
+export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDetailsEl) {
     console.log("Initializing Host...");
     const freezeBtn = document.getElementById('freeze-btn');
     const saveBtn = document.getElementById('save-btn');
+    const recordSelector = document.getElementById('record-selector');
+    const inspectorRecordSelector = document.getElementById('inspector-record-selector');
+
     let gameStates = []; // Will hold all our records
     let lastSavedPlayersDataByRecord = new Map(); // Tracks changes per-record
+
+    function updateRecordSelectors(states) {
+        const selectedControlId = recordSelector.value;
+        const selectedInspectorId = inspectorRecordSelector.value;
+        
+        recordSelector.innerHTML = '';
+        inspectorRecordSelector.innerHTML = '';
+        
+        states.forEach((state, index) => {
+            const option = document.createElement('option');
+            option.value = state.id;
+            option.textContent = `Row ${index + 1}`;
+            recordSelector.appendChild(option.cloneNode(true));
+            inspectorRecordSelector.appendChild(option);
+        });
+
+        recordSelector.value = states.some(s => s.id === selectedControlId) ? selectedControlId : (states.length > 0 ? states[0].id : '');
+        inspectorRecordSelector.value = states.some(s => s.id === selectedInspectorId) ? selectedInspectorId : (states.length > 0 ? states[0].id : '');
+        
+        // Trigger change events to update displays
+        recordSelector.dispatchEvent(new Event('change'));
+        inspectorRecordSelector.dispatchEvent(new Event('change'));
+    }
+
+    recordSelector.addEventListener('change', () => {
+        if (isDatabaseFrozen) return;
+        const selectedId = recordSelector.value;
+        const selectedState = gameStates.find(s => s.id === selectedId);
+        if (selectedState) {
+            dataDisplayEl.value = JSON.stringify(selectedState, null, 2);
+        }
+    });
+
+    inspectorRecordSelector.addEventListener('change', () => {
+        const selectedId = inspectorRecordSelector.value;
+        const selectedState = gameStates.find(s => s.id === selectedId);
+        if (selectedState) {
+            updateDataInspector(inspectorDetailsEl, selectedState);
+        } else {
+            updateDataInspector(inspectorDetailsEl, null);
+        }
+    });
+
 
     const allRecords = await initializeAndGetGameStates(room);
     if (!allRecords || allRecords.length === 0) {
@@ -166,6 +205,7 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl) {
         return;
     }
     gameStates = allRecords;
+    updateRecordSelectors(gameStates);
 
     // --- Data Aggregation and Mapping ---
     playersData = {}; // Reset before aggregating
@@ -215,16 +255,24 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl) {
             freezeBtn.textContent = 'Unlock';
             saveBtn.disabled = false;
             dataDisplayEl.readOnly = false;
+            recordSelector.disabled = true; // Lock selector
             dataDisplayEl.style.boxShadow = 'inset 0 0 10px #ff0000'; // Indicate editing mode
         } else {
             freezeBtn.textContent = 'Freeze & Edit';
             saveBtn.disabled = true;
             dataDisplayEl.readOnly = true;
+            recordSelector.disabled = false; // Unlock selector
             dataDisplayEl.style.boxShadow = 'inset 0 0 10px #00ff00'; // Back to normal
         }
     });
 
     saveBtn.addEventListener('click', async () => {
+        const recordToSaveId = recordSelector.value;
+        if (!recordToSaveId) {
+            alert("No record selected to save.");
+            return;
+        }
+
         saveBtn.disabled = true;
         saveBtn.textContent = 'Saving...';
         try {
@@ -235,42 +283,34 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl) {
             delete payload.created_at;
             delete payload.username;
 
-            // --- Sharding Mode Handling ---
-            // In sharding mode, we can't save directly to the main record.
-            // We need to save to the active record and handle the migration.
-            if (gameStates.length > 0) {
-                const activeRecord = gameStates[gameStates.length - 1];
-                if (activeRecord) {
-                    // Check if the active record is oversized
-                    const activeRecordSize = calculateObjectSize(activeRecord);
-                    if (activeRecordSize > ROW_SIZE_THRESHOLD_BYTES) {
-                        console.log(`Active record is oversized. Manual saving is disabled.`);
-                        // saveBtn.disabled = true;
-                        // alert('Manual saving via textarea is disabled in sharding mode. Use in-game mechanics.');
-                        return; // Quick exit to prevent complex saves for now.
-                    }
-                }
-            }
-
-            await room.collection(COLLECTION_NAME).update(gameStates[gameStates.length - 1].id, payload);
-            alert('Game state saved successfully!');
+            await room.collection(COLLECTION_NAME).update(recordToSaveId, payload);
+            alert(`Record ${recordToSaveId.slice(-6)} saved successfully!`);
             
             // --- Post-Save State Synchronization ---
-            // The saved state is now the absolute source of truth.
+            const savedRecordIndex = gameStates.findIndex(s => s.id === recordToSaveId);
+            if (savedRecordIndex === -1) {
+                console.error("Saved record not found in local state. This shouldn't happen.");
+                return;
+            }
 
-            // 1. Update the local in-memory player data completely.
+            // 1. Update the local in-memory player data for the affected record.
             if (payload.slot_1) {
-                playersData = { ...payload.slot_1 }; 
-                lastSavedPlayersDataByRecord.set(gameStates[gameStates.length - 1].id, JSON.parse(JSON.stringify(playersData))); 
+                const oldRecordPlayers = gameStates[savedRecordIndex].slot_1 || {};
+                // Remove old players from aggregate data
+                for(const uid in oldRecordPlayers) {
+                    delete playersData[uid];
+                }
+                // Add new/updated players to aggregate data
+                Object.assign(playersData, payload.slot_1);
+                lastSavedPlayersDataByRecord.set(recordToSaveId, JSON.parse(JSON.stringify(payload.slot_1)));
             }
 
             // 2. Reflect the saved state back into the textarea immediately.
-            // This prevents any "flicker" from a latent subscription update.
-            // We'll re-add the read-only fields for display purposes.
             const displayState = {
-                ...gameStates[gameStates.length - 1], // carries over id, created_at, etc.
-                ...payload // overwrites with the new data
+                ...gameStates[savedRecordIndex],
+                ...payload
             };
+            gameStates[savedRecordIndex] = displayState; // Update local states array
             dataDisplayEl.value = JSON.stringify(displayState, null, 2);
 
             // 3. Auto-correction logic based on this new truth
@@ -315,6 +355,7 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl) {
             setMovementEnabled(true); // Unfreeze host's movement
             freezeBtn.textContent = 'Freeze & Edit';
             dataDisplayEl.readOnly = true;
+            recordSelector.disabled = false; // Unlock selector
             dataDisplayEl.style.boxShadow = 'inset 0 0 10px #00ff00';
 
             // Also notify clients that the game is unfrozen
@@ -340,21 +381,22 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl) {
     subscribeToAllGameStates(room, (states) => {
         if (!states || states.length === 0) {
             dataDisplayEl.value = "Waiting for game state...";
-            updateDataInspector(inspectorTabEl, null);
+            updateDataInspector(inspectorDetailsEl, null);
             return;
         }
+        
+        const wasFrozen = isDatabaseFrozen;
+        if (wasFrozen) isDatabaseFrozen = false; // Temporarily unfreeze for updates
 
         gameStates = states; // Keep our local copy of states fresh
+        updateRecordSelectors(states);
         
-        updateDataInspector(inspectorTabEl, states);
-
-        if (isDatabaseFrozen) {
-            return; 
+        if (wasFrozen) {
+            isDatabaseFrozen = true; // Re-freeze if it was frozen
+            return; // Don't overwrite textarea if user is editing
         }
-
-        dataDisplayEl.value = JSON.stringify(states, null, 2);
         
-        // When not frozen, update our aggregate data structures.
+        // If not frozen, update our aggregate data structures.
         playersData = {}; // Reset before re-aggregating
         userIdToRecordId.clear();
         states.forEach(record => {
@@ -363,7 +405,9 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl) {
             for (const uid in recordPlayers) {
                 userIdToRecordId.set(uid, record.id);
             }
-            lastSavedPlayersDataByRecord.set(record.id, JSON.parse(JSON.stringify(recordPlayers)));
+            if(!lastSavedPlayersDataByRecord.has(record.id)) {
+                lastSavedPlayersDataByRecord.set(record.id, JSON.parse(JSON.stringify(recordPlayers)));
+            }
         });
     });
 

@@ -105,10 +105,29 @@ h1 {
     background-color: #1a1a1a;
 }
 
+#record-selector-container,
+#inspector-selector-container {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+#record-selector,
+#inspector-record-selector {
+    background-color: #1a1a1a;
+    border: 1px solid #00ff00;
+    color: #00ff00;
+    font-family: 'Courier New', Courier, monospace;
+    padding: 5px;
+}
+
 #host-controls {
     margin-bottom: 10px;
     display: flex;
+    flex-wrap: wrap; /* Allow wrapping on small screens */
     gap: 10px;
+    align-items: center;
 }
 
 #host-controls button {
