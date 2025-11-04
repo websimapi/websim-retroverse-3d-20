@@ -90,6 +90,12 @@ h1 {
     display: block;
 }
 
+.inspector-table-container {
+    max-height: 250px;
+    overflow-y: auto;
+    border: 1px solid #00ff00;
+}
+
 #inspector-tab table {
     width: 100%;
     border-collapse: collapse;

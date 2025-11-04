@@ -41,8 +41,9 @@ function updateDataInspector(detailsElement, state) {
 
     const recordSize = calculateObjectSize(state);
     let tableHTML = `
-        <h3>Record Details (ID: ...${state.id.slice(-6)})</h3>
+        <h3>Record Details (ID: ${state.id})</h3>
         <p>Total Row Size: <strong>${formatBytes(recordSize)}</strong></p>
+        <div class="inspector-table-container">
         <table>
             <thead>
                 <tr><th>Column (Field)</th><th>Size</th></tr>
@@ -62,7 +63,7 @@ function updateDataInspector(detailsElement, state) {
     for (const item of sizeData) {
         tableHTML += `<tr><td>${item.key}</td><td>${formatBytes(item.size)}</td></tr>`;
     }
-    tableHTML += `</tbody></table>`;
+    tableHTML += `</tbody></table></div>`;
     
     detailsElement.innerHTML = tableHTML;
 }
