@@ -92,7 +92,7 @@ h1 {
 
 .inspector-table-container {
     max-height: 250px;
-    overflow-y: auto;
+    overflow-y: scroll;
     border: 1px solid #00ff00;
 }
 
