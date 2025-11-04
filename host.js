@@ -34,6 +34,9 @@ function calculateObjectSize(obj) {
 }
 
 function updateDataInspector(detailsElement, state) {
+    const scrollContainer = detailsElement.querySelector('.inspector-table-container');
+    const scrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
+
     if (!state) {
         detailsElement.innerHTML = '<p>Select a record to inspect.</p>';
         return;
@@ -66,6 +69,11 @@ function updateDataInspector(detailsElement, state) {
     tableHTML += `</tbody></table></div>`;
     
     detailsElement.innerHTML = tableHTML;
+
+    const newScrollContainer = detailsElement.querySelector('.inspector-table-container');
+    if (newScrollContainer) {
+        newScrollContainer.scrollTop = scrollTop;
+    }
 }
 
 
@@ -185,7 +193,9 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
         const selectedId = recordSelector.value;
         const selectedState = gameStates.find(s => s.id === selectedId);
         if (selectedState) {
+            const scrollTop = dataDisplayEl.scrollTop;
             dataDisplayEl.value = JSON.stringify(selectedState, null, 2);
+            dataDisplayEl.scrollTop = scrollTop;
         }
     });
 
