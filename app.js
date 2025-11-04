@@ -72,7 +72,6 @@ async function main() {
     try {
         const room = new WebsimSocket();
         await room.initialize();
-        statusEl.textContent = 'Connected to Retroverse.';
 
         const [creator, currentUser] = await Promise.all([
             window.websim.getCreatedBy(),
@@ -160,7 +159,6 @@ async function main() {
 
     } catch (error) {
         console.error("Initialization failed:", error);
-        statusEl.textContent = 'Error connecting to Retroverse.';
     }
 }
 

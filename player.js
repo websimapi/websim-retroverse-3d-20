@@ -18,12 +18,6 @@ export function handlePlayerMessage(event, localUserId) {
         setMovementEnabled(!isGameFrozen);
         console.log(`Game state changed. Frozen: ${isGameFrozen}`);
         
-        const statusEl = document.getElementById('status');
-        if (isGameFrozen) {
-            statusEl.textContent = 'Game is frozen by host.';
-        } else {
-            statusEl.textContent = 'Connected to Retroverse.';
-        }
         return;
     }
 

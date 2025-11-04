@@ -38,6 +38,8 @@ canvas#bg {
     border: 1px solid #00ff00;
     display: none; /* Hidden by default, toggled by host */
     z-index: 100;
+    width: 50vw; /* Make the host panel wider */
+    min-width: 400px;
 }
 
 h1 {
