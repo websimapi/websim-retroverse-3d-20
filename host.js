@@ -1,86 +1,20 @@
-import { initializeAndGetGameStates, subscribeToAllGameStates, updatePlayersData, updateWorldData } from './database.js';
+import { initializeAndGetGameStates, subscribeToAllGameStates, updateWorldData } from './database.js';
 import { getPlayer, setPlayerPosition, updatePeers, setMovementEnabled } from './world.js';
+import { updateDataInspector } from './host/inspector.js';
+import { StateManager } from './host/stateManager.js';
 
 const UPDATE_INTERVAL = 200; // 5 times per second
-const DATABASE_UPDATE_INTERVAL = 1000; // 1 time per second for persistence/migration logic
 const POSITION_TOLERANCE = 5; // Max distance before auto-correct
-const ROW_SIZE_THRESHOLD_KB = 190; // Start sharding/migration when a row reaches 190KB
-const ROW_SIZE_THRESHOLD_BYTES = ROW_SIZE_THRESHOLD_KB * 1024;
 
 let isDatabaseFrozen = false; 
 
 const clientIdToUserId = new Map();
-let playersData = {}; // This is an AGGREGATE of all player data from all records
-let userIdToRecordId = new Map(); // Tracks which record each player's data is stored in
 const COLLECTION_NAME = 'retroverse_state_v1';
 
-function formatBytes(bytes, decimals = 2) {
-    if (bytes === 0) return '0 Bytes';
-    const k = 1024;
-    const dm = decimals < 0 ? 0 : decimals;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
-}
-
-function calculateObjectSize(obj) {
-    if (obj === null || obj === undefined) {
-        return 0;
-    }
-    const str = JSON.stringify(obj);
-    // Note: This is an approximation. Actual storage size might differ slightly
-    // due to encoding, but it's very close for UTF-8 which is what TextEncoder uses.
-    return new TextEncoder().encode(str).length;
-}
-
-function updateDataInspector(detailsElement, state) {
-    const scrollContainer = detailsElement.querySelector('.inspector-table-container');
-    const scrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
-
-    if (!state) {
-        detailsElement.innerHTML = '<p>Select a record to inspect.</p>';
-        return;
-    }
-
-    const recordSize = calculateObjectSize(state);
-    let tableHTML = `
-        <h3>Record Details (ID: ${state.id})</h3>
-        <p>Total Row Size: <strong>${formatBytes(recordSize)}</strong></p>
-        <div class="inspector-table-container">
-        <table>
-            <thead>
-                <tr><th>Column (Field)</th><th>Size</th></tr>
-            </thead>
-            <tbody>
-    `;
-    
-    const sizeData = [];
-    for (const key in state) {
-        if (Object.hasOwnProperty.call(state, key) && !['id', 'created_at', 'username'].includes(key)) {
-            const size = calculateObjectSize(state[key]);
-            sizeData.push({ key, size });
-        }
-    }
-    sizeData.sort((a, b) => b.size - a.size);
-
-    for (const item of sizeData) {
-        tableHTML += `<tr><td>${item.key}</td><td>${formatBytes(item.size)}</td></tr>`;
-    }
-    tableHTML += `</tbody></table></div>`;
-    
-    detailsElement.innerHTML = tableHTML;
-
-    const newScrollContainer = detailsElement.querySelector('.inspector-table-container');
-    if (newScrollContainer) {
-        newScrollContainer.scrollTop = scrollTop;
-    }
-}
-
-
-export function handleHostMessage(event, room) {
+export function handleHostMessage(event, room, stateManager) {
     if (isDatabaseFrozen) return; // Halt message processing when frozen
 
-    const { data, clientId } = event; // Removed 'username' from destructuring, it's not on the event.
+    const { data, clientId } = event;
     const { type, position, userId } = data;
     
     switch (type) {
@@ -122,13 +56,13 @@ export function handleHostMessage(event, room) {
             }
             
             // The first time we see a player, they won't be in our map.
-            // The main persistence loop will assign them to the active record.
-            if (!userIdToRecordId.has(userId)) {
+            // The state manager's persistence loop will assign them to the active record.
+            if (!stateManager.userIdToRecordId.has(userId)) {
                 console.log(`New player detected: ${userId}. They will be assigned to an active record on the next save.`);
             }
 
             // Validate position against stored position
-            const storedData = playersData[userId];
+            const storedData = stateManager.playersData[userId];
             if (storedData && storedData.position) {
                 const dx = position.x - storedData.position.x;
                 const dy = position.y - storedData.position.y;
@@ -146,11 +80,7 @@ export function handleHostMessage(event, room) {
                 }
             }
 
-            playersData[userId] = {
-                username: room.peers[clientId]?.username,
-                position,
-                timestamp: new Date().toISOString()
-            };
+            stateManager.updatePlayerPosition(userId, room.peers[clientId]?.username, position);
             break;
     }
 }
@@ -161,11 +91,15 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
     const saveBtn = document.getElementById('save-btn');
     const recordSelector = document.getElementById('record-selector');
     const inspectorRecordSelector = document.getElementById('inspector-record-selector');
+    
+    const stateManager = new StateManager(room);
 
-    let gameStates = []; // Will hold all our records
-    let lastSavedPlayersDataByRecord = new Map(); // Tracks changes per-record
+    function getGameStates() {
+        return stateManager.gameStates || [];
+    }
 
-    function updateRecordSelectors(states) {
+    function updateRecordSelectors() {
+        const states = getGameStates();
         const selectedControlId = recordSelector.value;
         const selectedInspectorId = inspectorRecordSelector.value;
         
@@ -191,7 +125,7 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
     recordSelector.addEventListener('change', () => {
         if (isDatabaseFrozen) return;
         const selectedId = recordSelector.value;
-        const selectedState = gameStates.find(s => s.id === selectedId);
+        const selectedState = getGameStates().find(s => s.id === selectedId);
         if (selectedState) {
             const scrollTop = dataDisplayEl.scrollTop;
             dataDisplayEl.value = JSON.stringify(selectedState, null, 2);
@@ -201,7 +135,7 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
 
     inspectorRecordSelector.addEventListener('change', () => {
         const selectedId = inspectorRecordSelector.value;
-        const selectedState = gameStates.find(s => s.id === selectedId);
+        const selectedState = getGameStates().find(s => s.id === selectedId);
         if (selectedState) {
             updateDataInspector(inspectorDetailsEl, selectedState);
         } else {
@@ -215,27 +149,13 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
         dataDisplayEl.value = "Error: Could not initialize or find game state records.";
         return;
     }
-    gameStates = allRecords;
-    updateRecordSelectors(gameStates);
-
-    // --- Data Aggregation and Mapping ---
-    playersData = {}; // Reset before aggregating
-    userIdToRecordId.clear();
-    gameStates.forEach(record => {
-        if (record.slot_1) {
-            Object.assign(playersData, record.slot_1);
-            for (const uid in record.slot_1) {
-                userIdToRecordId.set(uid, record.id);
-            }
-            // Initialize last-saved state for this record
-            lastSavedPlayersDataByRecord.set(record.id, JSON.parse(JSON.stringify(record.slot_1)));
-        } else {
-             lastSavedPlayersDataByRecord.set(record.id, {});
-        }
-    });
     
+    stateManager.initialize(allRecords);
+    updateRecordSelectors();
+
+
     // Initialize world data on the first record if it doesn't exist
-    const firstRecord = gameStates[0];
+    const firstRecord = stateManager.gameStates[0];
     if (!firstRecord.slot_0 || firstRecord.slot_0.seed === undefined) {
         await updateWorldData(room, firstRecord.id, { seed: 0 });
     }
@@ -244,8 +164,8 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
     const hostUserId = currentUser.id;
 
     // Load host's own position if it exists
-    if (playersData[hostUserId]) {
-        const savedPosition = playersData[hostUserId].position;
+    if (stateManager.playersData[hostUserId]) {
+        const savedPosition = stateManager.playersData[hostUserId].position;
         if (savedPosition) {
             console.log('Host loading saved position:', savedPosition);
             setPlayerPosition(savedPosition);
@@ -298,6 +218,7 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
             alert(`Record ${recordToSaveId.slice(-6)} saved successfully!`);
             
             // --- Post-Save State Synchronization ---
+            const gameStates = getGameStates();
             const savedRecordIndex = gameStates.findIndex(s => s.id === recordToSaveId);
             if (savedRecordIndex === -1) {
                 console.error("Saved record not found in local state. This shouldn't happen.");
@@ -309,11 +230,11 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
                 const oldRecordPlayers = gameStates[savedRecordIndex].slot_1 || {};
                 // Remove old players from aggregate data
                 for(const uid in oldRecordPlayers) {
-                    delete playersData[uid];
+                    delete stateManager.playersData[uid];
                 }
                 // Add new/updated players to aggregate data
-                Object.assign(playersData, payload.slot_1);
-                lastSavedPlayersDataByRecord.set(recordToSaveId, JSON.parse(JSON.stringify(payload.slot_1)));
+                Object.assign(stateManager.playersData, payload.slot_1);
+                stateManager.lastSavedPlayersDataByRecord.set(recordToSaveId, JSON.parse(JSON.stringify(payload.slot_1)));
             }
 
             // 2. Reflect the saved state back into the textarea immediately.
@@ -399,7 +320,7 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
         const wasFrozen = isDatabaseFrozen;
         if (wasFrozen) isDatabaseFrozen = false; // Temporarily unfreeze for updates
 
-        gameStates = states; // Keep our local copy of states fresh
+        stateManager.gameStates = states; // Keep our local copy of states fresh
         updateRecordSelectors(states);
         
         if (wasFrozen) {
@@ -408,16 +329,16 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
         }
         
         // If not frozen, update our aggregate data structures.
-        playersData = {}; // Reset before re-aggregating
-        userIdToRecordId.clear();
+        stateManager.playersData = {}; // Reset before re-aggregating
+        stateManager.userIdToRecordId.clear();
         states.forEach(record => {
             const recordPlayers = record.slot_1 || {};
-            Object.assign(playersData, recordPlayers);
+            Object.assign(stateManager.playersData, recordPlayers);
             for (const uid in recordPlayers) {
-                userIdToRecordId.set(uid, record.id);
+                stateManager.userIdToRecordId.set(uid, record.id);
             }
-            if(!lastSavedPlayersDataByRecord.has(record.id)) {
-                lastSavedPlayersDataByRecord.set(record.id, JSON.parse(JSON.stringify(recordPlayers)));
+            if(!stateManager.lastSavedPlayersDataByRecord.has(record.id)) {
+                stateManager.lastSavedPlayersDataByRecord.set(record.id, JSON.parse(JSON.stringify(recordPlayers)));
             }
         });
     });
@@ -429,7 +350,7 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
         // 1. Update host's own data in memory
         const hostPlayer = getPlayer();
         if (hostPlayer) {
-            playersData[hostUserId] = {
+            stateManager.playersData[hostUserId] = {
                 username: currentUser.username,
                 position: {
                     x: hostPlayer.position.x,
@@ -443,22 +364,22 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
         // 2. Build the list of players to render and broadcast.
         // We will show all players from the database (`playersData`),
         // and later filter what we broadcast to only those connected.
-        const allKnownPlayers = { ...playersData };
+        const allKnownPlayers = { ...stateManager.playersData };
 
         const connectedPlayersForBroadcast = {};
         const connectedClientIds = new Set(Object.keys(room.peers));
         
         // Ensure host is always included in broadcast
-        if (playersData[hostUserId]) {
-            connectedPlayersForBroadcast[hostUserId] = playersData[hostUserId];
+        if (stateManager.playersData[hostUserId]) {
+            connectedPlayersForBroadcast[hostUserId] = stateManager.playersData[hostUserId];
         }
 
         // Add other connected peers to the broadcast list
         for (const clientId of connectedClientIds) {
             if (clientId === room.clientId) continue; // Skip self (host)
             const userId = clientIdToUserId.get(clientId);
-            if (userId && playersData[userId]) {
-                 connectedPlayersForBroadcast[userId] = playersData[userId];
+            if (userId && stateManager.playersData[userId]) {
+                 connectedPlayersForBroadcast[userId] = stateManager.playersData[userId];
             }
         }
         
@@ -473,137 +394,6 @@ export async function initHost(room, dataDisplayEl, inspectorTabEl, inspectorDet
         updatePeers(allKnownPlayers, hostUserId);
 
     }, UPDATE_INTERVAL);
-
-    // Separate, less frequent loop for database persistence, sharding, and migration
-    setInterval(async () => {
-        if (isDatabaseFrozen) return;
-
-        let activeRecord = gameStates.length > 0 ? gameStates[gameStates.length - 1] : null;
-
-        // --- Migration Logic ---
-        // Check all records for size violation and migrate if necessary
-        for (const record of [...gameStates]) { // Iterate on a copy
-            if (!record) continue;
-            
-            const recordSize = calculateObjectSize(record);
-
-            if (recordSize > ROW_SIZE_THRESHOLD_BYTES) {
-                console.warn(`Record ${record.id} size (${formatBytes(recordSize)}) is over threshold. Starting migration...`);
-                
-                const playersInRecord = record.slot_1 || {};
-                const playerIds = Object.keys(playersInRecord);
-
-                if (playerIds.length < 2) {
-                    console.log(`Record ${record.id} is oversized but has too few players to migrate. Skipping.`);
-                    continue; 
-                }
-
-                // Sort players by timestamp, oldest first
-                const sortedPlayers = playerIds.map(id => ({ id, ...playersInRecord[id] }))
-                    .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-
-                // Move half of the players
-                const playersToMoveCount = Math.ceil(sortedPlayers.length / 2);
-                const playersToMove = sortedPlayers.slice(0, playersToMoveCount);
-                const playersToKeep = sortedPlayers.slice(playersToMoveCount);
-
-                let destinationRecord = activeRecord;
-
-                // If the destination is the same as the source, we must create a new record.
-                if (destinationRecord && destinationRecord.id === record.id) {
-                    console.log("Active record is full. Creating a new record to be the migration target.");
-                    try {
-                        const newRecord = await room.collection(COLLECTION_NAME).create({ slot_0: {}, slot_1: {} });
-                        gameStates.push(newRecord);
-                        lastSavedPlayersDataByRecord.set(newRecord.id, {});
-                        destinationRecord = newRecord;
-                        activeRecord = newRecord; // The new record is now active
-                    } catch (e) {
-                        console.error("Failed to create new shard record for migration:", e);
-                        break; // Stop this cycle, try again later
-                    }
-                }
-                
-                // Prepare the updated data for both records
-                const newSourcePlayers = playersToKeep.reduce((acc, p) => { acc[p.id] = { username: p.username, position: p.position, timestamp: p.timestamp }; return acc; }, {});
-                
-                const destinationPlayers = { ...(destinationRecord.slot_1 || {}) };
-                playersToMove.forEach(p => {
-                    destinationPlayers[p.id] = { username: p.username, position: p.position, timestamp: p.timestamp };
-                });
-
-                console.log(`Migrating ${playersToMove.length} players from ${record.id} to ${destinationRecord.id}.`);
-
-                // Update database
-                await Promise.all([
-                    updatePlayersData(room, record.id, newSourcePlayers),
-                    updatePlayersData(room, destinationRecord.id, destinationPlayers)
-                ]);
-
-                // Update local state to reflect the migration
-                playersToMove.forEach(p => userIdToRecordId.set(p.id, destinationRecord.id));
-                // Subscription will handle updating local state, but we can prime it
-                record.slot_1 = newSourcePlayers;
-                destinationRecord.slot_1 = destinationPlayers;
-                lastSavedPlayersDataByRecord.set(record.id, JSON.parse(JSON.stringify(newSourcePlayers)));
-                lastSavedPlayersDataByRecord.set(destinationRecord.id, JSON.parse(JSON.stringify(destinationPlayers)));
-
-                console.log("Migration complete for this cycle.");
-                break; // Handle one migration per interval to avoid cascades.
-            }
-        }
-
-        // --- Sharding for New Players ---
-        // After potential migration, re-evaluate active record for new player assignment
-        activeRecord = gameStates.length > 0 ? gameStates[gameStates.length - 1] : null;
-        if (activeRecord) {
-             const activeRecordSize = calculateObjectSize(activeRecord);
-             if (activeRecordSize > ROW_SIZE_THRESHOLD_BYTES) {
-                console.warn(`Active record size (${formatBytes(activeRecordSize)}) is over threshold. Creating new record for new players...`);
-                try {
-                    const newRecord = await room.collection(COLLECTION_NAME).create({ slot_0: {}, slot_1: {} });
-                    gameStates.push(newRecord);
-                    lastSavedPlayersDataByRecord.set(newRecord.id, {});
-                    activeRecord = newRecord; // The new record is now active.
-                } catch (e) {
-                    console.error("Failed to create new shard record:", e);
-                }
-            }
-        } else {
-             console.error("No active record found. Cannot save player data.");
-             return;
-        }
-       
-        // --- Persistence Logic ---
-        // 1. Assign new players to the current active record
-        for (const uid in playersData) {
-            if (!userIdToRecordId.has(uid)) {
-                userIdToRecordId.set(uid, activeRecord.id);
-                console.log(`Assigned new player ${uid} to active record ${activeRecord.id}`);
-            }
-        }
-
-        // 2. Group players by their assigned record for saving
-        const playersByRecord = new Map();
-        for (const [uid, recordId] of userIdToRecordId.entries()) {
-            if (!playersByRecord.has(recordId)) {
-                playersByRecord.set(recordId, {});
-            }
-            if(playersData[uid]) {
-                playersByRecord.get(recordId)[uid] = playersData[uid];
-            }
-        }
-
-        // 3. Compare and update each record if its data has changed
-        for (const [recordId, currentRecordPlayers] of playersByRecord.entries()) {
-            const lastSaved = lastSavedPlayersDataByRecord.get(recordId) || {};
-            if (JSON.stringify(currentRecordPlayers) !== JSON.stringify(lastSaved)) {
-                console.log(`Player data for record ${recordId} has changed, updating database...`);
-                updatePlayersData(room, recordId, currentRecordPlayers);
-                lastSavedPlayersDataByRecord.set(recordId, JSON.parse(JSON.stringify(currentRecordPlayers)));
-            }
-        }
-    }, DATABASE_UPDATE_INTERVAL);
 
     // Handle disconnections to clean up the map
     room.subscribePresence((presence) => {

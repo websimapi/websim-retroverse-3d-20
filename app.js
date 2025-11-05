@@ -19,6 +19,8 @@ const hostTabs = document.getElementById('host-tabs');
 const inspectorTabEl = document.getElementById('inspector-tab');
 const inspectorDetailsEl = document.getElementById('inspector-details');
 
+let stateManagerInstance = null; // Hold the state manager instance for the host
+
 function toggleUI() {
     if (uiContainerEl.style.display === 'block') {
         uiContainerEl.style.display = 'none';
@@ -93,7 +95,7 @@ async function main() {
 
             // Route other messages to role-specific handlers
             if (isHost) {
-                handleHostMessage(event, room);
+                handleHostMessage(event, room, stateManagerInstance);
             } else {
                 handlePlayerMessage(event, currentUser.id);
             }
@@ -119,7 +121,9 @@ async function main() {
             // uiContainerEl.style.display = 'block'; // Show for host - now controlled by toggle
             hostViewEl.style.display = 'block';
             playerViewEl.style.display = 'none'; // Hide player view for host
-            initHost(room, dataDisplayEl, inspectorTabEl, inspectorDetailsEl);
+            initHost(room, dataDisplayEl, inspectorTabEl, inspectorDetailsEl).then(manager => {
+                stateManagerInstance = manager;
+            });
 
             // Tab switching logic
             hostTabs.addEventListener('click', (e) => {
